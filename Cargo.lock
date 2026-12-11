@@ -133,6 +133,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "ahahub"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "log",
+ "raw-window-handle",
+ "slint",
+ "slint-build",
+ "strum",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4104,20 +4118,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "spin_on",
-]
-
-[[package]]
-name = "slint-overlay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "env_logger",
- "log",
- "raw-window-handle",
- "slint",
- "slint-build",
- "strum",
- "windows 0.101.0",
 ]
 
 [[package]]
