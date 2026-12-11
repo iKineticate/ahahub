@@ -1,0 +1,186 @@
+// Shared theme for the overlay hub.
+//
+// `Theme.paper-color` is the single source of truth for the flowing gradient:
+// every button (and the backing board) samples this same field at its own
+// position, so the whole column reads as one moving "paper".
+//
+// Colour schemes are interpolated in OKLCH — a cylindrical, perceptually
+// uniform colour space where lightness, chroma and hue are interpolated
+// separately. That is the "walk around the gray dead zone" trick popularised
+// by https://www.learnui.design/tools/gradient-generator.html: a straight
+// RGB/HSV line between distant hues passes through the desaturated middle,
+// whereas staying on the hue circle at high chroma keeps every stop vivid and
+// avoids banding.
+
+export global Theme {
+    // Active gradient scheme. Cycled by the "Gradient" button.
+    in-out property <int> scheme: 0;
+    // Must match the number of branches in `paper-color`.
+    out property <int> scheme-count: 5;
+
+    // ---- sRGB <-> linear light ----
+    pure function to-linear(c: float) -> float {
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    pure function to-gamma(c: float) -> float {
+        return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 0.4166667) - 0.055;
+    }
+
+    // ---- sRGB -> OKLab (Björn Ottosson's matrices) ----
+    pure function lab-l(c: color) -> float {
+        let l = Math.pow(0.4122214708 * to-linear(c.red / 255.0) + 0.5363325363 * to-linear(c.green / 255.0) + 0.0514459929 * to-linear(c.blue / 255.0), 0.3333333);
+        let m = Math.pow(0.2119034982 * to-linear(c.red / 255.0) + 0.6806995451 * to-linear(c.green / 255.0) + 0.1073969566 * to-linear(c.blue / 255.0), 0.3333333);
+        let s = Math.pow(0.0883024619 * to-linear(c.red / 255.0) + 0.2817188376 * to-linear(c.green / 255.0) + 0.6299787005 * to-linear(c.blue / 255.0), 0.3333333);
+        return 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    }
+    pure function lab-a(c: color) -> float {
+        let l = Math.pow(0.4122214708 * to-linear(c.red / 255.0) + 0.5363325363 * to-linear(c.green / 255.0) + 0.0514459929 * to-linear(c.blue / 255.0), 0.3333333);
+        let m = Math.pow(0.2119034982 * to-linear(c.red / 255.0) + 0.6806995451 * to-linear(c.green / 255.0) + 0.1073969566 * to-linear(c.blue / 255.0), 0.3333333);
+        let s = Math.pow(0.0883024619 * to-linear(c.red / 255.0) + 0.2817188376 * to-linear(c.green / 255.0) + 0.6299787005 * to-linear(c.blue / 255.0), 0.3333333);
+        return 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    }
+    pure function lab-b(c: color) -> float {
+        let l = Math.pow(0.4122214708 * to-linear(c.red / 255.0) + 0.5363325363 * to-linear(c.green / 255.0) + 0.0514459929 * to-linear(c.blue / 255.0), 0.3333333);
+        let m = Math.pow(0.2119034982 * to-linear(c.red / 255.0) + 0.6806995451 * to-linear(c.green / 255.0) + 0.1073969566 * to-linear(c.blue / 255.0), 0.3333333);
+        let s = Math.pow(0.0883024619 * to-linear(c.red / 255.0) + 0.2817188376 * to-linear(c.green / 255.0) + 0.6299787005 * to-linear(c.blue / 255.0), 0.3333333);
+        return 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    }
+
+    // ---- OKLab <-> OKLCH (polar form) ----
+    pure function lab-c(c: color) -> float {
+        let a = lab-a(c);
+        let b = lab-b(c);
+        return Math.sqrt(a * a + b * b);
+    }
+    pure function lab-h(c: color) -> float {
+        let h = Math.atan2(lab-b(c), lab-a(c)) / 1deg;
+        return h < 0.0 ? h + 360.0 : h;
+    }
+    pure function oklch-color(l: float, ch: float, h: float) -> color {
+        let a = ch * Math.cos(h * 1deg);
+        let b = ch * Math.sin(h * 1deg);
+        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+        let l3 = l_ * l_ * l_;
+        let m3 = m_ * m_ * m_;
+        let s3 = s_ * s_ * s_;
+        let r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+        let g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+        let bb = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+        return Colors.rgba(
+            Math.round(to-gamma(Math.max(0.0, Math.min(1.0, r))) * 255.0),
+            Math.round(to-gamma(Math.max(0.0, Math.min(1.0, g))) * 255.0),
+            Math.round(to-gamma(Math.max(0.0, Math.min(1.0, bb))) * 255.0),
+            1.0
+        );
+    }
+
+    // Interpolate two colours in OKLCH, taking the short way around the hue
+    // circle so chroma stays high through the whole transition.
+    pure function oklch-mix(c0: color, c1: color, k: float) -> color {
+        let l0 = lab-l(c0);
+        let l1 = lab-l(c1);
+        let ch0 = lab-c(c0);
+        let ch1 = lab-c(c1);
+        let h0 = lab-h(c0);
+        let h1 = lab-h(c1);
+        let raw = h1 - h0;
+        let dh = raw > 180.0 ? raw - 360.0 : (raw < -180.0 ? raw + 360.0 : raw);
+        return oklch-color(l0 + (l1 - l0) * k, ch0 + (ch1 - ch0) * k, h0 + dh * k);
+    }
+
+    // The dark "breath" placed between two anchors: their blended hue/chroma
+    // pushed down in lightness. Interleaving these with the vivid anchors gives
+    // the flow a bright -> dark -> bright rhythm (layered bands).
+    pure function shade(c0: color, c1: color) -> color {
+        let raw = lab-h(c1) - lab-h(c0);
+        let dh = raw > 180.0 ? raw - 360.0 : (raw < -180.0 ? raw + 360.0 : raw);
+        let l = (lab-l(c0) + lab-l(c1)) * 0.5;
+        let ch = (lab-c(c0) + lab-c(c1)) * 0.5;
+        return oklch-color(l * 0.45, ch * 0.9, lab-h(c0) + dh * 0.5);
+    }
+
+    // A cyclic ramp that alternates eight vivid anchors with the dark blend
+    // between each adjacent pair: c0 -> shade(c0,c1) -> c1 -> ... -> c0.
+    pure function ramp-shade8(f: float, c0: color, c1: color, c2: color, c3: color, c4: color, c5: color, c6: color, c7: color) -> color {
+        let t = f * 16.0;
+        return t < 1.0 ? oklch-mix(c0, shade(c0, c1), t)
+            : t < 2.0 ? oklch-mix(shade(c0, c1), c1, t - 1.0)
+            : t < 3.0 ? oklch-mix(c1, shade(c1, c2), t - 2.0)
+            : t < 4.0 ? oklch-mix(shade(c1, c2), c2, t - 3.0)
+            : t < 5.0 ? oklch-mix(c2, shade(c2, c3), t - 4.0)
+            : t < 6.0 ? oklch-mix(shade(c2, c3), c3, t - 5.0)
+            : t < 7.0 ? oklch-mix(c3, shade(c3, c4), t - 6.0)
+            : t < 8.0 ? oklch-mix(shade(c3, c4), c4, t - 7.0)
+            : t < 9.0 ? oklch-mix(c4, shade(c4, c5), t - 8.0)
+            : t < 10.0 ? oklch-mix(shade(c4, c5), c5, t - 9.0)
+            : t < 11.0 ? oklch-mix(c5, shade(c5, c6), t - 10.0)
+            : t < 12.0 ? oklch-mix(shade(c5, c6), c6, t - 11.0)
+            : t < 13.0 ? oklch-mix(c6, shade(c6, c7), t - 12.0)
+            : t < 14.0 ? oklch-mix(shade(c6, c7), c7, t - 13.0)
+            : t < 15.0 ? oklch-mix(c7, shade(c7, c0), t - 14.0)
+            : oklch-mix(shade(c7, c0), c0, t - 15.0);
+    }
+
+    // A cyclic ramp through three anchors (a -> b -> c -> a).
+    pure function ramp(f: float, a: color, b: color, c: color) -> color {
+        return f < 0.3333333 ? oklch-mix(a, b, f * 3.0)
+            : f < 0.6666667 ? oklch-mix(b, c, (f - 0.3333333) * 3.0)
+            : oklch-mix(c, a, (f - 0.6666667) * 3.0);
+    }
+
+    // A cyclic ramp through eight anchors (c0 -> ... -> c7 -> c0).
+    pure function ramp8(f: float, c0: color, c1: color, c2: color, c3: color, c4: color, c5: color, c6: color, c7: color) -> color {
+        let t = f * 8.0;
+        return t < 1.0 ? oklch-mix(c0, c1, t)
+            : t < 2.0 ? oklch-mix(c1, c2, t - 1.0)
+            : t < 3.0 ? oklch-mix(c2, c3, t - 2.0)
+            : t < 4.0 ? oklch-mix(c3, c4, t - 3.0)
+            : t < 5.0 ? oklch-mix(c4, c5, t - 4.0)
+            : t < 6.0 ? oklch-mix(c5, c6, t - 5.0)
+            : t < 7.0 ? oklch-mix(c6, c7, t - 6.0)
+            : oklch-mix(c7, c0, t - 7.0);
+    }
+
+    // Return the paper colour at normalized position (u, v) in [0, 1] at time
+    // t (seconds). `f` is a phase that wraps around 1, so every scheme has to
+    // be cyclic.
+    public pure function paper-color(u: float, v: float, t: float, scheme: int) -> color {
+        // Scheme 4 (Pulse) varies faster across space so several bright/dark
+        // bands fit on the column; the others keep the original slow flow.
+        let spatial = scheme == 4 ? 0.55 : 0.2;
+        let f = Math.mod((u + v) * spatial - t / 18.0, 1.0);
+        if (scheme == 1) {
+            // Candy: pink -> yellow -> mint.
+            return ramp(f, #ff6fb5, #ffd93d, #4dffb8);
+        }
+        if (scheme == 2) {
+            // Rosy Celestial: peach -> rose -> orchid -> periwinkle.
+            return ramp8(f, #ffe5ce, #ffd0ba, #ffb9b0, #ffa2b0, #fd8dba, #ec7cca, #cd72de, #9c71f2);
+        }
+
+        if (scheme == 3) {
+            // Prism: coral -> pink -> lavender -> sky -> teal -> sage -> moss.
+            return ramp8(f, #f38181, #ea86c6, #b09ff7, #51b8fc, #00c5d3, #5bc899, #a6c06f, #e1b172);
+        }
+        if (scheme == 4) {
+            // Pulse: a soft multi-hue palette, with a darkened blend between
+            // each adjacent pair so the flow alternates bright and dark bands.
+            return ramp-shade8(f, #a0d9f2, #8dded2, #9ddda7, #c0d57f, #e3c978, #fcbb9e, #ffb0d2, #f7b0ff);
+        }
+        // Scheme 0 (original): hue sweep through green -> cyan -> blue ->
+        // violet -> magenta -> pink at full saturation, so it never goes gray.
+        let wave = 0.5 - 0.5 * Math.cos(f * 360deg);
+        return Colors.hsv(145.0 + 200.0 * wave, 0.9, 1.0);
+    }
+
+    // Like `paper-color`, but with an explicit alpha (0..1), for soft glow
+    // layers. Keeps the same vivid RGB so the glow never goes gray.
+    // Note: `.red/.green/.blue` are already in 0..255 (RgbaColor<u8>).
+    public pure function paper-color-alpha(u: float, v: float, t: float, a: float, scheme: int) -> color {
+        let c = paper-color(u, v, t, scheme);
+        return Colors.rgba(c.red, c.green, c.blue, a);
+    }
+}
+

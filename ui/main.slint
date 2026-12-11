@@ -1,0 +1,155 @@
+import { HoverButton } from "button.slint";
+import { Theme } from "theme.slint";
+// Re-exported so the app can drive `Theme.scheme` from Rust.
+export { Theme }
+
+export struct ButtonData {
+    // Stable string id of the button (the enum variant name, see src/buttons.rs).
+    code: string,
+    label: string,
+    // Empty string = no badge.
+    badge-text: string,
+    // Fixed color for the badge text.
+    badge-color: color,
+}
+
+export component MainWindow inherits Window {
+    title: "Overlay Hub";
+    no-frame: true;
+    always-on-top: true;
+    // The Window's background defaults to opaque, so transparency is set here
+    // (unlike a plain Rectangle, whose default is already transparent).
+    background: transparent;
+    default-font-size: 14px;
+
+    // Layout (logical px). The window sizes itself from these values and the
+    // number of buttons, so the board and the buttons always line up exactly.
+    property <length> button-height: 40px;
+    property <length> gap: 0px;
+    property <length> top-pad: 44px;
+    property <length> bottom-pad: 44px;
+    property <length> board-gap: 14px;
+    property <length> board-width: 3px;
+    property <length> right-margin: 22px;
+    // Room the glow needs on the left of the widest row (must match
+    // `glow-margin` in button.slint).
+    property <length> glow-room: 32px;
+
+    // Width: exactly as wide as the widest row, plus the glow room and the
+    // board. `widest-button` is measured by the app after the first layout pass.
+    in property <length> widest-button: 200px;
+    width: root.right-margin + root.board-gap + root.glow-room + root.widest-button;
+    height: root.top-pad
+        + root.buttons.length * root.button-height
+        + Math.max(0, root.buttons.length - 1) * root.gap
+        + root.bottom-pad;
+
+    in property <[ButtonData]> buttons;
+    // Per-row glow masks (alpha images generated in Rust), same order as
+    // `buttons`. Empty until the first width measurement arrives.
+    in property <[image]> glow-masks;
+    property <image> no-glow;
+    in property <float> flow-time: 0.0;
+    in-out property <int> hovered-index: -1;
+    // Bumped from Rust after layout so every row reports its measured width.
+    in property <int> measure-tick: 0;
+    // Set from Rust after the initial sort: plays the staggered entrance.
+    in property <bool> show-in: false;
+
+    callback button-clicked(code: string);
+    // Forwarded from every row: code + its measured natural width.
+    callback button-measured(code: string, width: length);
+
+
+    // Debounce the hover reset. Rows sit flush against each other, so moving
+    // from one row to the next delivers "leave A" and "enter B" a few
+    // milliseconds apart; 100 ms is long enough to swallow that pair (no
+    // one-frame jump back to rest) and short enough to feel instant when the
+    // pointer really leaves the column.
+    reset-timer := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            root.hovered-index = -1;
+            self.running = false;
+        }
+    }
+
+    // Right edge of the backing board; the buttons right-align against it.
+    property <length> board-right: root.width - right-margin;
+    property <length> paper-width: root.width;
+    property <length> paper-height: root.height;
+
+    // Vertical backing board. It spans exactly the buttons' total height and is
+    // tinted by the same flowing gradient, with an energy pulse traveling down
+    // it (clipped to the board).
+    board := Rectangle {
+        x: root.board-right - root.board-width;
+        y: root.top-pad;
+        width: root.board-width;
+        height: root.buttons.length * root.button-height
+            + Math.max(0, root.buttons.length - 1) * root.gap;
+        border-radius: root.board-width / 2;
+        clip: true;
+
+        property <float> bu: (self.x + self.width / 2) / root.paper-width;
+        property <float> bv0: self.y / root.paper-height;
+        property <float> bvc: (self.y + self.height / 2) / root.paper-height;
+        property <float> bv1: (self.y + self.height) / root.paper-height;
+
+        background: @linear-gradient(
+            135deg,
+            Theme.paper-color(bu, bv0, root.flow-time, Theme.scheme) 0%,
+            Theme.paper-color(bu, bvc, root.flow-time, Theme.scheme) 50%,
+            Theme.paper-color(bu, bv1, root.flow-time, Theme.scheme) 100%
+        );
+
+        pulse := Rectangle {
+            x: 0px;
+            y: Math.mod(root.flow-time / 6.5, 1.0) * (parent.height + 80px) - 80px;
+            width: parent.width;
+            height: 80px;
+            border-radius: root.board-width / 2;
+            background: @linear-gradient(180deg, #ffffff00 0%, #ffffff59 50%, #ffffff00 100%);
+        }
+    }
+
+    for item[idx] in root.buttons : HoverButton {
+        text: item.label;
+        badge-text: item.badge-text;
+        badge-color: item.badge-color;
+        code: item.code;
+        index: idx;
+        hovered-index: root.hovered-index;
+        measure-tick: root.measure-tick;
+        show-in: root.show-in;
+        glow-image: idx < root.glow-masks.length ? root.glow-masks[idx] : root.no-glow;
+        flow-time: root.flow-time;
+        scheme: Theme.scheme;
+        paper-width: root.paper-width;
+        paper-height: root.paper-height;
+
+        // Right-aligned against the board; the pop-out grow keeps the right
+        // edge flush because x depends on self.width.
+        x: root.board-right - root.board-gap - self.width;
+        y: root.top-pad + idx * (root.button-height + root.gap)
+            + self.spread-offset - self.grow / 2
+            + self.enter-offset;
+
+        clicked => {
+            root.button-clicked(item.code);
+        }
+        hover-changed(h) => {
+            if (h) {
+                root.hovered-index = idx;
+                reset-timer.stop();
+            } else if (root.hovered-index == idx) {
+                reset-timer.start();
+            }
+        }
+        measured(code, width) => {
+            root.button-measured(code, width);
+        }
+    }
+}
+
