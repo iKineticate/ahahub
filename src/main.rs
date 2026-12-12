@@ -2,11 +2,10 @@
 // console so logs stay visible while working on the overlay.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod buttons;
-mod glow;
-mod overlay;
 mod single_instance;
 mod uiaccess;
+mod view;
+mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -14,31 +13,17 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use slint::{Color, ComponentHandle, Image, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Timer, TimerMode, VecModel};
 
 use single_instance::SingleInstance;
 use uiaccess::prepare_uiaccess_token;
 
 slint::include_modules!();
 
-/// Used for the single-instance mutex name and diagnostics.
 pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
 
 // Distance from the right screen edge, in physical pixels.
 const SCREEN_MARGIN: i32 = 16;
-
-fn to_row(d: &buttons::ButtonDef) -> ButtonData {
-    ButtonData {
-        code: d.id.code().into(),
-        label: d.label.into(),
-        badge_text: d.badge.as_ref().map(|b| b.text).unwrap_or("").into(),
-        badge_color: d
-            .badge
-            .as_ref()
-            .map(|b| Color::from_rgb_u8(b.color.0, b.color.1, b.color.2))
-            .unwrap_or(Color::from_rgb_u8(0xff, 0x8a, 0x3d)),
-    }
-}
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -66,12 +51,16 @@ fn main() -> Result<()> {
         }
     };
 
+    // Showing the HUD activates it once (its no-activate style is applied a
+    // moment later), so remember what had the focus and give it back.
+    let focus_before_hud = window::get_foreground_window();
+
     let ui = MainWindow::new()?;
 
     // Build the button model. The initial order is a rough guess; the real
     // order is computed from measured pixel widths further down.
-    let defs = buttons::sorted_buttons();
-    let rows: Vec<ButtonData> = defs.iter().map(to_row).collect();
+    let defs = view::sorted_buttons();
+    let rows: Vec<ButtonData> = defs.iter().map(|button| view::to_row(button)).collect();
     let model = Rc::new(VecModel::from(rows));
     ui.set_buttons(model.clone().into());
 
@@ -83,43 +72,55 @@ fn main() -> Result<()> {
     // Width-based sorting: once every row has reported its real (label + badge)
     // width, reorder the model so the widest row is at the top, and build the
     // per-row glow masks from the measured widths.
-    let widths: Rc<RefCell<HashMap<String, f32>>> = Rc::new(RefCell::new(HashMap::new()));
-    let applied = Rc::new(Cell::new(false));
+    let measured_by_code: Rc<RefCell<HashMap<String, f32>>> = Rc::new(RefCell::new(HashMap::new()));
+    let width_sort_done = Rc::new(Cell::new(false));
     let defs_rc = Rc::new(defs);
     ui.on_button_measured({
         let weak = ui.as_weak();
         let model = model.clone();
         let glow_model = glow_model.clone();
-        let widths = widths.clone();
-        let applied = applied.clone();
+        let measured_by_code = measured_by_code.clone();
+        let width_sort_done = width_sort_done.clone();
         let defs = defs_rc.clone();
         move |code, width| {
-            if applied.get() {
+            if width_sort_done.get() {
                 return;
             }
-            widths.borrow_mut().insert(code.to_string(), width);
-            if widths.borrow().len() < defs.len() {
+            measured_by_code
+                .borrow_mut()
+                .insert(code.to_string(), width);
+            if measured_by_code.borrow().len() < defs.len() {
                 return;
             }
-            applied.set(true);
+            width_sort_done.set(true);
 
-            let mut ordered: Vec<&buttons::ButtonDef> = defs.iter().collect();
-            let w = widths.borrow();
+            let mut ordered: Vec<&view::ButtonDef> = defs.iter().collect();
+            let measured_widths = measured_by_code.borrow();
             ordered.sort_by(|a, b| {
-                let wa = w.get(a.id.code()).copied().unwrap_or(0.0);
-                let wb = w.get(b.id.code()).copied().unwrap_or(0.0);
-                wb.partial_cmp(&wa).unwrap_or(std::cmp::Ordering::Equal)
+                let width_a = measured_widths.get(a.id.code()).copied().unwrap_or(0.0);
+                let width_b = measured_widths.get(b.id.code()).copied().unwrap_or(0.0);
+                width_b
+                    .partial_cmp(&width_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
             });
-            let new_rows: Vec<ButtonData> = ordered.iter().map(|d| to_row(d)).collect();
+            let new_rows: Vec<ButtonData> =
+                ordered.iter().map(|button| view::to_row(button)).collect();
             let masks: Vec<Image> = ordered
                 .iter()
-                .map(|d| glow::make_glow_mask(w.get(d.id.code()).copied().unwrap_or(120.0)))
+                .map(|button| {
+                    view::make_glow_mask(
+                        measured_widths
+                            .get(button.id.code())
+                            .copied()
+                            .unwrap_or(120.0),
+                    )
+                })
                 .collect();
             let widest = ordered
                 .first()
-                .and_then(|d| w.get(d.id.code()).copied())
+                .and_then(|button| measured_widths.get(button.id.code()).copied())
                 .unwrap_or(200.0);
-            drop(w);
+            drop(measured_widths);
             model.set_vec(new_rows);
             glow_model.set_vec(masks);
             if let Some(ui) = weak.upgrade() {
@@ -139,28 +140,40 @@ fn main() -> Result<()> {
         }
     });
 
-    // Wire clicks to actions (strum EnumString / FromStr).
     ui.on_button_clicked({
         let weak = ui.as_weak();
         move |code| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let Some(id) = buttons::ButtonId::from_code(&code) else {
+            let Some(id) = view::ButtonId::from_code(&code) else {
                 return;
             };
+
             match id.run() {
-                buttons::Action::Quit => {
+                view::Action::Quit => {
                     let _ = slint::quit_event_loop();
                 }
-                buttons::Action::NextScheme => {
+                view::Action::NextScheme => {
                     let theme = ui.global::<Theme>();
                     let count = theme.get_scheme_count().max(1);
                     let next = (theme.get_scheme() + 1) % count;
                     theme.set_scheme(next);
                     log::info!("gradient scheme -> {next}");
                 }
-                buttons::Action::Continue => {}
+
+                view::Action::ToggleTopmost => {
+                    match view::window_handle(&ui)
+                        .and_then(window::toggle_topmost_of_focused_window)
+                    {
+                        Ok(true) => log::info!("focused window is now always-on-top"),
+                        Ok(false) => {
+                            log::info!("focused window is no longer always-on-top")
+                        }
+                        Err(e) => log::warn!("cannot toggle topmost: {e}"),
+                    }
+                }
+                view::Action::Continue => {}
             }
         }
     });
@@ -174,18 +187,26 @@ fn main() -> Result<()> {
         Duration::from_millis(50),
         move || {
             if let Some(ui) = weak.upgrade() {
-                if let Err(e) = overlay::initialize_overlay(&ui) {
-                    log::error!("overlay initialize failed: {e}");
+                match view::window_handle(&ui) {
+                    Ok(hud_window) => {
+                        if let Err(e) = window::initialize_overlay(hud_window) {
+                            log::error!("overlay initialize failed: {e}");
+                        }
+                        if let Err(e) = window::dock_right(hud_window, SCREEN_MARGIN) {
+                            log::error!("overlay dock failed: {e}");
+                        }
+                    }
+                    Err(e) => log::error!("cannot resolve the HUD window handle: {e}"),
                 }
-                if let Err(e) = overlay::dock_right(&ui, SCREEN_MARGIN) {
-                    log::error!("overlay dock failed: {e}");
-                }
+                // The HUD was activated when it was shown; the no-activate style
+                // is applied now, so hand the focus back to whatever had it.
+                window::restore_foreground(focus_before_hud);
             }
         },
     );
 
-    // Once the window has been laid out, bump `measure-tick` so every row
-    // reports its measured width. That drives the width-based sort above.
+    // Bump `measure-tick` once the window is laid out so the rows report their
+    // widths — that drives the sort above.
     let weak = ui.as_weak();
     let measure = Timer::default();
     measure.start(
@@ -204,10 +225,18 @@ fn main() -> Result<()> {
     let weak = ui.as_weak();
     let redock = Timer::default();
     redock.start(TimerMode::Repeated, Duration::from_millis(250), move || {
-        if let Some(ui) = weak.upgrade()
-            && let Err(e) = overlay::ensure_docked(&ui, SCREEN_MARGIN)
-        {
-            log::error!("overlay re-dock failed: {e}");
+        if let Some(ui) = weak.upgrade() {
+            let Ok(hud_window) = view::window_handle(&ui) else {
+                return;
+            };
+            if let Err(e) = window::ensure_docked(hud_window, SCREEN_MARGIN) {
+                log::error!("overlay re-dock failed: {e}");
+            }
+            // Another window can be raised above the HUD between clicks (a game
+            // going fullscreen, a window that was just pinned); keep it visible.
+            if let Err(e) = window::keep_on_top(hud_window) {
+                log::error!("overlay keep-on-top failed: {e}");
+            }
         }
     });
 
