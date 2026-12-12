@@ -30,3 +30,9 @@ features = [
 [build-dependencies]
 slint-build = "1.19.1"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+panic = "abort"
+strip = true
