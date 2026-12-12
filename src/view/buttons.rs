@@ -3,9 +3,8 @@
 //! Each button is a **main label** (rendered with the flowing gradient) plus an
 //! optional **badge** (a secondary text with a fixed color), shown on the right.
 //!
-//! `strum` (EnumIter + FromRepr) manages the enum: adding a variant to
-//! [`ButtonId`] automatically includes it in iteration and in code<->variant
-//! mapping — there is no `ALL` array to keep in sync.
+//! `strum` derives iteration and the code<->variant mapping from the enum
+//! itself, so there is no `ALL` array to keep in sync with [`ButtonId`].
 //!
 //! To add a new button:
 //!   1. Add a variant to [`ButtonId`] (next unused discriminant).
@@ -23,17 +22,15 @@ const BLUE: (u8, u8, u8) = (0x4d, 0x9d, 0xff);
 const RED: (u8, u8, u8) = (0xff, 0x5c, 0x5c);
 const ORANGE: (u8, u8, u8) = (0xff, 0x8a, 0x3d);
 
-/// Stable id for every button. The id that travels to the UI is the **variant
-/// name as a string** (`id.code()` via strum `IntoStaticStr`, parsed back with
-/// strum `EnumString`/`FromStr`), so no `#[repr]` or manual code table is
-/// needed — adding a variant is enough.
+/// Stable id for every button; its variant name is the string the UI sends back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, EnumString, IntoStaticStr)]
 pub enum ButtonId {
+    WindowFocus,
+    WindowMinimize,
+    WindowMaximize,
     WindowsTop,
     WindowsTransparent,
     WindowsOverlay,
-    WindowMinimize,
-    WindowMaximize,
     Terminal,
     Alacritty,
     Gradient,
@@ -42,8 +39,7 @@ pub enum ButtonId {
     Exit,
 }
 
-/// An optional secondary text with a fixed color, shown on the right of the
-/// button (like the counters in the reference UI).
+/// An optional secondary text with a fixed color, shown on the right.
 #[derive(Debug, Clone)]
 pub struct Badge {
     pub text: &'static str,
@@ -69,6 +65,9 @@ pub enum Action {
     Quit,
     /// Switch to the next gradient colour scheme.
     NextScheme,
+
+    /// Toggle always-on-top on the focused window.
+    ToggleTopmost,
 }
 
 impl ButtonId {
@@ -77,14 +76,12 @@ impl ButtonId {
         ButtonId::iter()
     }
 
-    /// The stable string id sent to the UI: the variant name
-    /// (strum `IntoStaticStr`).
+    /// The string id sent to the UI: the variant name.
     pub fn code(self) -> &'static str {
         self.into()
     }
 
-    /// Parse a string id from the UI back into a [`ButtonId`]
-    /// (strum `EnumString` / `FromStr`).
+    /// Parses the id coming back from the UI.
     pub fn from_code(code: &str) -> Option<Self> {
         code.parse().ok()
     }
@@ -99,6 +96,7 @@ impl ButtonId {
             ButtonId::WindowMaximize => "Window",
             ButtonId::Terminal => "Terminal",
             ButtonId::Alacritty => "Alacritty",
+            ButtonId::WindowFocus => "Window",
             ButtonId::Gradient => "Gradient",
             ButtonId::Hide => "Hide",
             ButtonId::Settings => "Settings",
@@ -109,6 +107,10 @@ impl ButtonId {
     /// Optional fixed-color secondary text shown on the right of the button.
     pub fn badge(self) -> Option<Badge> {
         match self {
+            ButtonId::WindowFocus => Some(Badge {
+                text: "Focus",
+                color: ORANGE,
+            }),
             ButtonId::WindowsTop => Some(Badge {
                 text: "Top",
                 color: ORANGE,
@@ -137,13 +139,14 @@ impl ButtonId {
     pub fn run(self) -> Action {
         match self {
             ButtonId::Exit => return Action::Quit,
-            ButtonId::WindowsTop => log::info!("[action] Window Top"),
+            ButtonId::WindowsTop => return Action::ToggleTopmost,
             ButtonId::WindowsTransparent => log::info!("[action] Window Transparent"),
             ButtonId::WindowsOverlay => log::info!("[action] Window Overlay"),
             ButtonId::WindowMinimize => log::info!("[action] Window Minimize"),
             ButtonId::WindowMaximize => log::info!("[action] Window Maximize"),
             ButtonId::Terminal => log::info!("[action] Terminal"),
             ButtonId::Alacritty => log::info!("[action] Terminal Alacritty"),
+            ButtonId::WindowFocus => log::info!("[action] Window Focus"),
             ButtonId::Gradient => return Action::NextScheme,
             ButtonId::Hide => log::info!("[action] Hide"),
             ButtonId::Settings => log::info!("[action] Settings"),
@@ -154,8 +157,10 @@ impl ButtonId {
 
 /// Visual width weight of a string. CJK and other wide glyphs count as 2,
 /// everything else as 1 — a close-enough proxy for rendered width.
-fn visual_weight(s: &str) -> usize {
-    s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+fn visual_weight(text: &str) -> usize {
+    text.chars()
+        .map(|character| if character.is_ascii() { 1 } else { 2 })
+        .sum()
 }
 
 /// A cheap initial guess used before the real measured widths arrive.
@@ -167,8 +172,12 @@ pub fn sorted_buttons() -> Vec<ButtonDef> {
             badge: id.badge(),
         })
         .collect();
-    defs.sort_by_key(|d| {
-        let total = visual_weight(d.label) + d.badge.as_ref().map_or(0, |b| visual_weight(b.text));
+    defs.sort_by_key(|button| {
+        let total = visual_weight(button.label)
+            + button
+                .badge
+                .as_ref()
+                .map_or(0, |badge| visual_weight(badge.text));
         std::cmp::Reverse(total)
     });
     defs
